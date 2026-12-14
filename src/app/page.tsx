@@ -5,8 +5,10 @@ import { db } from "@/db";
 import { comments, files, teamMembers, teams, views } from "@/db/schema";
 import { manageable } from "@/lib/access";
 import { isAdmin } from "@/lib/admin";
+import { KIND_LABEL } from "@/lib/file-kind";
 import { relativeTime } from "@/lib/time";
 import { FileActions } from "./_components/file-actions";
+import { FileFilter } from "./_components/file-filter";
 import { TeamPanel } from "./_components/team-panel";
 import { UploadForm } from "./_components/upload-form";
 import styles from "./home.module.css";
@@ -66,16 +68,7 @@ export default async function Home() {
         <a className={styles.name} href={`/s/${f.shareToken}`}>
           {f.title}
         </a>
-        <span className={styles.kind}>
-          {
-            {
-              image: "이미지",
-              html: "HTML",
-              pdf: "PDF",
-              site: "사이트",
-            }[f.kind]
-          }
-        </span>
+        <span className={styles.kind}>{KIND_LABEL[f.kind]}</span>
         {f.encrypted && <span className={styles.kind}>암호화</span>}
         {f.teamName !== null && (
           <span className={styles.kind}>{f.teamName}</span>
@@ -167,7 +160,13 @@ export default async function Home() {
             링크가 만들어지고, 이곳에 나타납니다.
           </p>
         ) : (
-          <ul className={styles.list}>{myFiles.map(row)}</ul>
+          <FileFilter
+            items={myFiles.map((f) => ({
+              title: f.title,
+              kind: f.kind,
+              row: row(f),
+            }))}
+          />
         )}
 
         <div className={styles.listHead}>
