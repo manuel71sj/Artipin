@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
+  lstat,
   mkdir,
   open,
   readFile as read,
@@ -13,8 +14,10 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
+import { eq, isNull } from "drizzle-orm";
 import yauzl from "yauzl";
-import { uploadsDir } from "@/db";
+import { db, uploadsDir } from "@/db";
+import { files, fileVersions } from "@/db/schema";
 import {
   isConvertedTextName,
   mb,
@@ -305,4 +308,80 @@ export async function openOriginalStream(
     await handle.close().catch(() => {});
     throw err;
   }
+}
+
+const UPLOAD_ENTRY_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(\.orig|\.tmp)?$/;
+const ORPHAN_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * 기동 시 uploads 디렉터리에서 유예 시간(1시간)이 지난 미참조 고아 업로드와 임시 디렉터리를 정리한다.
+ * 개별 항목 오류는 기록하고 나머지를 계속 진행하며, 전체 실패 처리는 호출부(instrumentation)가 맡는다.
+ */
+export async function cleanupOrphanUploads(): Promise<void> {
+  const entries = await readdir(uploadsDir);
+  const cutoff = Date.now() - ORPHAN_GRACE_MS;
+  const candidates: Array<{
+    name: string;
+    uuid: string;
+    suffix: string | undefined;
+    isDir: boolean;
+  }> = [];
+
+  for (const name of entries) {
+    const match = UPLOAD_ENTRY_RE.exec(name);
+    if (!match) continue;
+    const [, uuid, suffix] = match;
+
+    let info: Awaited<ReturnType<typeof lstat>>;
+    try {
+      info = await lstat(join(uploadsDir, name));
+    } catch (err) {
+      console.error("[storage] 고아 항목 정리 실패:", name, err);
+      continue;
+    }
+    if (info.mtimeMs > cutoff) continue;
+
+    const isDir = info.isDirectory();
+    const validType =
+      suffix === ".orig"
+        ? info.isFile()
+        : suffix === ".tmp"
+          ? isDir
+          : info.isFile() || isDir;
+    if (!validType) continue;
+
+    candidates.push({ name, uuid, suffix, isDir });
+  }
+
+  if (candidates.length === 0) return;
+
+  const activeFiles = await db
+    .select({ storagePath: files.storagePath })
+    .from(files)
+    .where(isNull(files.deletedAt));
+  const activeVersions = await db
+    .select({ storagePath: fileVersions.storagePath })
+    .from(fileVersions)
+    .innerJoin(files, eq(fileVersions.fileId, files.id))
+    .where(isNull(files.deletedAt));
+
+  const active = new Set<string>();
+  for (const row of activeFiles) active.add(row.storagePath);
+  for (const row of activeVersions) active.add(row.storagePath);
+
+  let deleted = 0;
+  for (const { name, uuid, suffix, isDir } of candidates) {
+    if (suffix !== ".tmp" && active.has(uuid)) continue;
+    try {
+      await rm(join(uploadsDir, name), { recursive: isDir });
+      deleted += 1;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error("[storage] 고아 항목 정리 실패:", name, err);
+      }
+    }
+  }
+
+  if (deleted > 0) console.log(`[storage] 고아 업로드 ${deleted}건 정리`);
 }
