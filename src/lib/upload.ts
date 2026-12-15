@@ -52,8 +52,23 @@ export function imageMime(
 }
 
 export type UploadCheck =
-  | { ok: true; kind: "image" | "html" | "pdf" | "site"; body: Buffer }
+  | {
+      ok: true;
+      kind: "image" | "html" | "pdf" | "site";
+      body: Buffer;
+      original?: Buffer;
+    }
   | { ok: false; error: string };
+
+/** 업로드·교체 시 HTML로 변환 저장되는 텍스트 형식(.md·.markdown·.json)인지 판정한다. */
+export function isConvertedTextName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    lower.endsWith(".md") ||
+    lower.endsWith(".markdown") ||
+    lower.endsWith(".json")
+  );
+}
 
 export const mb = (bytes: number) => `${bytes / 1024 / 1024}MB`;
 
@@ -135,9 +150,9 @@ export function checkUpload(name: string, data: Buffer): UploadCheck {
     return { ok: true, kind: "site", body: data };
   }
   const lower = name.toLowerCase();
-  const isMarkdown = lower.endsWith(".md") || lower.endsWith(".markdown");
+  const isConverted = isConvertedTextName(name);
   const isJson = lower.endsWith(".json");
-  if (lower.endsWith(".html") || isMarkdown || isJson) {
+  if (lower.endsWith(".html") || isConverted) {
     if (data.length > HTML_MAX_BYTES) {
       return {
         ok: false,
@@ -153,10 +168,6 @@ export function checkUpload(name: string, data: Buffer): UploadCheck {
         error: "HTML·Markdown·JSON 파일은 UTF-8 인코딩만 올릴 수 있습니다.",
       };
     }
-    if (isMarkdown) {
-      const html = wrapDocument(name, parse(text, { async: false }));
-      return { ok: true, kind: "html", body: Buffer.from(html, "utf-8") };
-    }
     if (isJson) {
       // 지나치게 깊은 중첩은 parse를 통과해도 stringify에서 스택을 넘기므로 함께 감싼다.
       let pretty: string;
@@ -166,7 +177,21 @@ export function checkUpload(name: string, data: Buffer): UploadCheck {
         return { ok: false, error: "JSON 형식이 올바르지 않습니다." };
       }
       const html = wrapDocument(name, `<pre>${escapeHtml(pretty)}</pre>`);
-      return { ok: true, kind: "html", body: Buffer.from(html, "utf-8") };
+      return {
+        ok: true,
+        kind: "html",
+        body: Buffer.from(html, "utf-8"),
+        original: data,
+      };
+    }
+    if (isConverted) {
+      const html = wrapDocument(name, parse(text, { async: false }));
+      return {
+        ok: true,
+        kind: "html",
+        body: Buffer.from(html, "utf-8"),
+        original: data,
+      };
     }
     return { ok: true, kind: "html", body: data };
   }

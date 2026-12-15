@@ -3,16 +3,20 @@ import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
   mkdir,
+  open,
   readFile as read,
   readdir,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
 import yauzl from "yauzl";
 import { uploadsDir } from "@/db";
 import {
+  isConvertedTextName,
   mb,
   PDF_MAX_PAGES,
   PDF_PAGE_PX,
@@ -21,14 +25,6 @@ import {
   SITE_MAX_ENTRIES,
   SITE_TYPES,
 } from "@/lib/upload";
-
-/** 본문을 저장하고 `files.storage_path`에 넣을 파일명을 돌려준다. */
-export async function saveFile(data: Buffer): Promise<string> {
-  const name = randomUUID();
-  await mkdir(uploadsDir, { recursive: true });
-  await writeFile(join(uploadsDir, name), data);
-  return name;
-}
 
 type Saved = { ok: true; storagePath: string } | { ok: false; error: string };
 
@@ -111,13 +107,12 @@ async function unzipInto(body: Buffer, dest: string): Promise<string | null> {
  * zip을 풀어 `uploads/<uuid>/`로 저장한다. 임시 디렉터리에 먼저 풀고, 진입 디렉터리
  * (루트 또는 단일 최상위 폴더)만 rename 한 번으로 옮겨서 실패해도 흔적을 남기지 않는다.
  */
-async function extractSite(body: Buffer): Promise<Saved> {
-  const name = randomUUID();
+async function extractSite(name: string, body: Buffer): Promise<string | null> {
   const tmp = join(uploadsDir, `${name}.tmp`);
   try {
     await mkdir(tmp, { recursive: true });
     const error = await unzipInto(body, tmp);
-    if (error) return { ok: false, error };
+    if (error) return error;
     const hasIndex = (es: Dirent[]) =>
       es.some((e) => e.isFile() && e.name === "index.html");
     const top = await readdir(tmp, { withFileTypes: true });
@@ -129,35 +124,48 @@ async function extractSite(body: Buffer): Promise<Saved> {
         entryDir = inner;
     }
     if (!entryDir)
-      return {
-        ok: false,
-        error: "zip의 루트 또는 단일 최상위 폴더에 index.html이 있어야 합니다.",
-      };
+      return "zip의 루트 또는 단일 최상위 폴더에 index.html이 있어야 합니다.";
     await rename(entryDir, join(uploadsDir, name));
-    return { ok: true, storagePath: name };
+    return null;
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
 /**
- * 업로드 본문을 저장한다. zip은 풀어서 디렉터리로 저장한다. PDF는 pdftoppm으로 `uploads/<uuid>/{n}.png`로 변환하고,
- * 실패하면 디렉터리를 지워 고아를 남기지 않는다. pdftoppm이 없으면(ENOENT) 입력 오류가 아니므로 예외를 던진다.
+ * 업로드 본문을 저장한다. zip은 풀어서 디렉터리로, PDF는 페이지 PNG로 변환해 저장하며
+ * 원본 바이트(`.orig`)도 함께 저장한다. 변환 업로드(`.md`·`.markdown`·`.json`)는 `original`이 주어지면 `.orig`에 저장한다.
+ * 어느 단계에서든 실패하면 본문과 `.orig`를 모두 지워 고아를 남기지 않는다.
  */
 export async function saveUpload(
   kind: "image" | "html" | "pdf" | "site",
   body: Buffer,
+  original?: Buffer,
 ): Promise<Saved> {
-  if (kind === "site") return extractSite(body);
-  if (kind !== "pdf") return { ok: true, storagePath: await saveFile(body) };
-
   const name = randomUUID();
-  const dir = join(uploadsDir, name);
-  await mkdir(dir, { recursive: true });
   let saved = false;
   try {
+    await mkdir(uploadsDir, { recursive: true });
+    if (kind === "site") {
+      const error = await extractSite(name, body);
+      if (error) return { ok: false, error };
+      await writeFile(join(uploadsDir, `${name}.orig`), body);
+      saved = true;
+      return { ok: true, storagePath: name };
+    }
+    if (kind !== "pdf") {
+      await writeFile(join(uploadsDir, name), body);
+      if (original !== undefined) {
+        await writeFile(join(uploadsDir, `${name}.orig`), original);
+      }
+      saved = true;
+      return { ok: true, storagePath: name };
+    }
+
+    const dir = join(uploadsDir, name);
+    await mkdir(dir, { recursive: true });
     try {
-      await new Promise<void>((resolve, reject) => {
+      await new Promise<void>((resolvePromise, reject) => {
         // 신뢰할 수 없는 PDF를 읽는 자식이라 비밀 env를 넘기지 않는다(NODE_ENV는 ProcessEnv 타입 때문에 함께 둔다). -l은 페이지 상한 초과를 알아챌 만큼만 렌더한다.
         const child = execFile(
           "pdftoppm",
@@ -175,7 +183,7 @@ export async function saveUpload(
             killSignal: "SIGKILL",
             env: { PATH: process.env.PATH, NODE_ENV: process.env.NODE_ENV },
           },
-          (err) => (err ? reject(err) : resolve()),
+          (err) => (err ? reject(err) : resolvePromise()),
         );
         // 자식이 먼저 죽으면 stdin에 EPIPE가 나는데, 실패 판정은 위 콜백의 에러로 한다.
         child.stdin?.on("error", () => {});
@@ -204,10 +212,11 @@ export async function saveUpload(
         rename(join(dir, f), join(dir, `${Number(f.slice(2, -4))}.png`)),
       ),
     );
+    await writeFile(join(uploadsDir, `${name}.orig`), body);
     saved = true;
     return { ok: true, storagePath: name };
   } finally {
-    if (!saved) await rm(dir, { recursive: true, force: true });
+    if (!saved) await removeFile(name);
   }
 }
 
@@ -220,7 +229,80 @@ export function readFile(storagePath: string): Promise<Buffer> {
   return read(join(uploadsDir, storagePath));
 }
 
-export function removeFile(storagePath: string): Promise<void> {
-  // PDF는 페이지 PNG 디렉터리라 recursive가 필요하다.
-  return rm(join(uploadsDir, storagePath), { force: true, recursive: true });
+export async function removeFile(storagePath: string): Promise<void> {
+  // PDF·site는 디렉터리라 recursive가 필요하다. 원본 형제 파일(`.orig`)도 함께 지운다.
+  await Promise.all([
+    rm(join(uploadsDir, storagePath), { force: true, recursive: true }),
+    rm(join(uploadsDir, `${storagePath}.orig`), { force: true }),
+  ]);
+}
+
+type OriginalFileRef = {
+  kind: "image" | "html" | "pdf" | "site";
+  title: string;
+  storagePath: string;
+};
+
+/** 비암호화 파일의 원본 저장 상대 경로를 돌려준다. */
+export function originalStoragePath(file: OriginalFileRef): string {
+  if (
+    file.kind === "pdf" ||
+    file.kind === "site" ||
+    (file.kind === "html" && isConvertedTextName(file.title))
+  ) {
+    return `${file.storagePath}.orig`;
+  }
+  return file.storagePath;
+}
+
+/** 원본 파일이 디스크에 정규 파일로 존재하면 바이트 크기를 돌려준다. 없으면 null. */
+export async function originalSize(
+  file: OriginalFileRef,
+): Promise<number | null> {
+  const path = join(uploadsDir, originalStoragePath(file));
+  try {
+    const info = await stat(path);
+    return info.isFile() ? info.size : null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/** 원본 파일이 디스크에 정규 파일로 존재하는지 확인한다. */
+export async function hasOriginal(file: OriginalFileRef): Promise<boolean> {
+  return (await originalSize(file)) !== null;
+}
+
+/** 원본 파일 핸들을 먼저 열어 크기와 스트림을 돌려준다. 디스크에 없으면 null. */
+export async function openOriginalStream(
+  file: OriginalFileRef,
+): Promise<{ stream: ReadableStream<Uint8Array>; size: number } | null> {
+  const path = join(uploadsDir, originalStoragePath(file));
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(path, "r");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      await handle.close();
+      return null;
+    }
+    return {
+      stream: Readable.toWeb(handle.createReadStream(), {
+        strategy: {
+          highWaterMark: 64 * 1024,
+          size: (chunk) => (chunk as Uint8Array).byteLength,
+        },
+      }) as ReadableStream<Uint8Array>,
+      size: info.size,
+    };
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
 }

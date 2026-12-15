@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { decrypt } from "@/lib/e2ee";
 import { imageMime } from "@/lib/upload";
 import type { CommentItem } from "./comment-panel";
+import { useEncryptedDownload } from "./encrypted-download";
 import { HtmlViewer } from "./html-viewer";
 import { ImageViewer } from "./image-viewer";
 
@@ -31,6 +32,7 @@ export function EncryptedViewer({
   isOwner: boolean;
 }) {
   const [state, setState] = useState<State>({ status: "loading" });
+  const setDownload = useEncryptedDownload();
 
   // 같은 주소에서 #k만 바꾸면 문서가 다시 로드되지 않으므로, 새 키로 처음부터 다시 연다.
   // 본문 바로가기(#main) 같은 앵커 이동은 키가 없으므로 다시 로드하지 않는다.
@@ -62,22 +64,28 @@ export function EncryptedViewer({
         return fail("링크의 키가 맞지 않아 열 수 없습니다.");
       }
       if (cancelled) return;
-      if (kind === "html")
+      if (kind === "html") {
+        // APP_HOST origin에서 same-origin HTML로 해석되지 않도록 octet-stream Blob을 만든다.
+        setDownload(new Blob([plain], { type: "application/octet-stream" }));
         return setState({
           status: "html",
           html: new TextDecoder().decode(plain),
         });
+      }
       // 서버가 kind를 검증하지 못하므로 이미지 MIME이 아니면 열지 않는다.
       const mime = imageMime(plain);
       if (!mime) return fail("이미지로 열 수 없는 파일입니다.");
-      url = URL.createObjectURL(new Blob([plain], { type: mime }));
+      const blob = new Blob([plain], { type: mime });
+      url = URL.createObjectURL(blob);
+      setDownload(blob);
       setState({ status: "image", url });
     })();
     return () => {
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
+      setDownload(null);
     };
-  }, [token, kind]);
+  }, [token, kind, setDownload]);
 
   if (state.status === "html")
     return (

@@ -37,11 +37,12 @@ export async function createFile(
     title: string;
     kind: "image" | "html" | "pdf" | "site";
     body: Buffer;
+    original?: Buffer;
     encrypted: boolean;
   },
 ): Promise<{ ok: true; file: FileRow } | { ok: false; error: string }> {
   const shareToken = randomBytes(16).toString("base64url");
-  const saved = await saveUpload(input.kind, input.body);
+  const saved = await saveUpload(input.kind, input.body, input.original);
   if (!saved.ok) return { ok: false, error: saved.error };
   const { storagePath } = saved;
   // 현재 본문 = 최대 no 버전이라는 불변식을 지키려고 files와 no=1 행을 한 트랜잭션에 만든다.
@@ -113,7 +114,7 @@ export async function replaceFile(
     };
 
   // 새 파일을 먼저 저장하고 행 갱신과 버전 행 추가를 한 트랜잭션에 묶는다. 갱신 전까지는 이전 본문이 서빙된다.
-  const saved = await saveUpload(check.kind, check.body);
+  const saved = await saveUpload(check.kind, check.body, check.original);
   if (!saved.ok) return { ok: false, status: 400, error: saved.error };
   const { storagePath } = saved;
   let replaced: FileRow | null;

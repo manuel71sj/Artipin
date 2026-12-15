@@ -10,12 +10,16 @@ import { canManage } from "@/lib/access";
 import { loadComments } from "@/lib/comments";
 import { contentOrigin } from "@/lib/hosts";
 import { findViewableFile } from "@/lib/shared-file";
-import { pdfPageCount } from "@/lib/storage";
+import { hasOriginal, pdfPageCount } from "@/lib/storage";
 import { relativeTime } from "@/lib/time";
 import { contentTicket, isUnlocked } from "@/lib/unlock";
 import { readVisitorId } from "@/lib/visitor";
 import { StatusPage, statusStyles } from "../../_components/status-page";
 import { CopyLink } from "./_components/copy-link";
+import {
+  EncryptedDownloadButton,
+  EncryptedShare,
+} from "./_components/encrypted-download";
 import { EncryptedViewer } from "./_components/encrypted-viewer";
 import { HtmlViewer } from "./_components/html-viewer";
 import { ImageViewer } from "./_components/image-viewer";
@@ -64,6 +68,8 @@ export default async function SharePage({
   // 비밀번호 파일의 본문 주소는 이 렌더가 발급한 경로 티켓을 거친다(콘텐츠 라우트가 검증).
   const k = file.passwordHash ? contentTicket(token, file.passwordHash) : null;
   const prefix = `/c/${token}${k ? `/k/${k}` : ""}`;
+  const canDownload =
+    !found.viewOnly && !file.encrypted && (await hasOriginal(file));
 
   // 링크를 받은 사람이 무엇을 보고 있는지 알 수 있도록 제목·종류·올린 시각을 상단에 둔다.
   const head = (
@@ -73,7 +79,18 @@ export default async function SharePage({
           <span className="share-brand-dot" aria-hidden="true" />
           Artipin
         </span>
-        <CopyLink />
+        <div className="share-bar-actions">
+          {!found.viewOnly ? (
+            file.encrypted ? (
+              <EncryptedDownloadButton title={file.title} />
+            ) : canDownload ? (
+              <a className="copy-link" href={`/api/s/${token}/download`}>
+                원본 다운로드
+              </a>
+            ) : null
+          ) : null}
+          <CopyLink />
+        </div>
       </header>
       <div className="share-head">
         <h1 className="share-title">{file.title}</h1>
@@ -225,12 +242,11 @@ export default async function SharePage({
   // 암호화 파일(html·image)은 뷰어가 #k=의 키로 복호화한다. 버전 목록은 위 bar에서 숨겼다.
   if (file.encrypted) {
     return (
-      <>
+      <EncryptedShare key={file.storagePath + lockKey}>
         {bar}
         <main id="main" className="share">
           <ViewBeacon token={token} />
           <EncryptedViewer
-            key={file.storagePath + lockKey}
             kind={file.kind === "image" ? "image" : "html"}
             src={`${contentOrigin()}${prefix}`}
             title={file.title}
@@ -239,7 +255,7 @@ export default async function SharePage({
             isOwner={isOwner}
           />
         </main>
-      </>
+      </EncryptedShare>
     );
   }
 

@@ -40,6 +40,7 @@ export async function POST(request: Request) {
     title: file.name,
     kind: check.kind,
     body: check.body,
+    original: check.original,
     encrypted: false,
   });
   if (!created.ok)

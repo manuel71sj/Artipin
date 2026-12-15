@@ -162,13 +162,14 @@ label,
   white-space: nowrap;
 }
 
-/* 상단 바(40px)와 제목 줄. 링크를 받은 사람이 무엇을 보는지 알 수 있도록 제목·종류·올린 시각을 둔다 */
+/* 상단 바(최소 40px)와 제목 줄. 링크를 받은 사람이 무엇을 보는지 알 수 있도록 제목·종류·올린 시각을 둔다 */
 .share-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
-  height: 40px;
-  padding: 0 var(--space-3);
+  gap: var(--space-2) var(--space-3);
+  min-height: 40px;
+  padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--color-border);
   background: var(--color-card);
 }
@@ -189,7 +190,10 @@ label,
   background: var(--color-pin);
 }
 
-.share-bar .copy-link {
+.share-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   margin-left: auto;
 }
 
